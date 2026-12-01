@@ -51,3 +51,26 @@ Deep Learning VM (`pytorch-2-9-cu129-ubuntu-2204-nvidia-580`) 上で Real-ESRGAN
    - `setup.py` を通さず直接 `BasicSR` / `Real-ESRGAN` を読み込む場合、`basicsr/__init__.py` が `__gitsha__` を参照して `ImportError` になるため、`version.py` に `__version__`, `__gitsha__`, `short_version` を書き出している。
 4. **`torchvision` 0.17+ 互換パッチ**:
    - `basicsr/data/degradations.py` の `torchvision.transforms.functional_tensor` 参照を `torchvision.transforms.functional` に置換してエラーを回避している。
+
+---
+
+## 📊 モデル・オプション別比較 (`gcp/run_comparison.py`)
+
+1回の L4 Spot VM 起動で複数モデル・オプションを連続実行して比較できるスクリプトを用意している。
+
+```bash
+python3 models/realesrgan/gcp/run_comparison.py \
+    --input examples/images/sample_portrait.jpg \
+    --output-dir outputs/realesrgan_comparison
+```
+
+### 実機計測結果 (`768×1367` ➔ `3072×5468` / 4倍拡大)
+
+| プリセット ID | モデル / オプション | L4 GPU 推論時間 | 出力 PNG サイズ | 特徴 |
+| :--- | :--- | :---: | :---: | :--- |
+| `x4plus` | `RealESRGAN_x4plus` | 約 12.4 秒 | 19.3 MB | 実写・コスプレの質感や細部ディテールを最も自然に再現 |
+| `x4plus_face` | `RealESRGAN_x4plus --face_enhance` | 約 29.5 秒 | 19.3 MB | GFPGAN による顔補正を併用（肌や目元をなめらかに補正） |
+| `anime_6B` | `RealESRGAN_x4plus_anime_6B` | 約 7.3 秒 | 15.9 MB | 輪郭がくっきりし、イラスト・フラットな塗りに強い |
+| `general_x4v3` | `realesr-general-x4v3` | 約 6.3 秒 | 21.6 MB | 軽量・高速な汎用モデル（標準ノイズ除去 `dn=0.5`） |
+
+※ VM 起動〜環境構築〜4パターン全推論〜回収〜VM・バケット自動削除までのトータル所要時間は **約 192秒（約3分12秒）**。
