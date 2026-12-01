@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -21,10 +22,17 @@ IMAGE_FAMILY = "pytorch-2-9-cu129-ubuntu-2204-nvidia-580"
 IMAGE_PROJECT = "deeplearning-platform-release"
 DEFAULT_ZONES = ["us-central1-a", "us-central1-b", "us-central1-c", "asia-northeast1-a"]
 
-MODEL_URLS = {
-    "RealESRGAN_x4plus": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
-    "RealESRGAN_x4plus_anime_6B": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
-    "realesr-general-x4v3": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth",
+MODEL_WEIGHTS: dict[str, list[tuple[str, str]]] = {
+    "RealESRGAN_x4plus": [
+        ("RealESRGAN_x4plus.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"),
+    ],
+    "RealESRGAN_x4plus_anime_6B": [
+        ("RealESRGAN_x4plus_anime_6B.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth"),
+    ],
+    "realesr-general-x4v3": [
+        ("realesr-general-x4v3.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth"),
+        ("realesr-general-wdn-x4v3.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth"),
+    ],
 }
 
 
@@ -35,24 +43,43 @@ def run(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
     return res
 
 
+def resolve_default_service_account(project: str) -> str:
+    res = run(["gcloud", "projects", "describe", project, "--format", "value(projectNumber)"], check=False)
+    proj_num = res.stdout.strip()
+    if res.returncode != 0 or not proj_num:
+        raise RuntimeError(f"Failed to resolve projectNumber for {project}: {res.stderr}")
+    return f"{proj_num}-compute@developer.gserviceaccount.com"
+
+
+def sanitize_suffix(path: Path) -> str:
+    ext = path.suffix.lower()
+    if re.fullmatch(r"\.[a-z0-9]{1,8}", ext):
+        return ext
+    return ".png"
+
+
 def build_startup_script(
     job_prefix: str,
-    input_name: str,
+    safe_input_name: str,
     model_name: str,
-    model_url: str,
+    weights: list[tuple[str, str]],
     scale: float,
     tile: int,
     face_enhance: bool,
 ) -> str:
     face_flag = "--face_enhance" if face_enhance else ""
     extra_pip = "facexlib gfpgan" if face_enhance else ""
+    wget_lines = "\n".join(
+        f'wget -q "{url}" -O "/opt/work/Real-ESRGAN/weights/{fname}" || {{ ERR_MSG="wget {fname} failed"; exit 1; }}'
+        for fname, url in weights
+    )
     return f"""#!/usr/bin/env bash
 set -uo pipefail
 LOG_FILE="/var/log/realesrgan_job.log"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
 JOB_PREFIX="{job_prefix}"
-INPUT_NAME="{input_name}"
+INPUT_NAME="{safe_input_name}"
 STATUS="error"
 ERR_MSG=""
 
@@ -107,7 +134,7 @@ if [ -f "$DEG_FILE" ]; then
 fi
 
 mkdir -p /opt/work/Real-ESRGAN/weights
-wget -q "{model_url}" -O "/opt/work/Real-ESRGAN/weights/{model_name}.pth" || {{ ERR_MSG="wget model failed"; exit 1; }}
+{wget_lines}
 
 download_file "${{JOB_PREFIX}}/input/${{INPUT_NAME}}" "/tmp/input/${{INPUT_NAME}}" || {{ ERR_MSG="download input failed"; exit 1; }}
 
@@ -133,7 +160,8 @@ def main() -> None:
     parser.add_argument("--input", "-i", required=True, help="Local input image path")
     parser.add_argument("--output", "-o", required=True, help="Local output PNG path")
     parser.add_argument("--project", default=DEFAULT_PROJECT, help=f"GCP project ID (default: {DEFAULT_PROJECT})")
-    parser.add_argument("--model", "-n", default="RealESRGAN_x4plus", choices=list(MODEL_URLS.keys()), help="Real-ESRGAN model name")
+    parser.add_argument("--service-account", default=None, help="GCE service account email (default: <projectNumber>-compute@developer.gserviceaccount.com)")
+    parser.add_argument("--model", "-n", default="RealESRGAN_x4plus", choices=list(MODEL_WEIGHTS.keys()), help="Real-ESRGAN model name")
     parser.add_argument("--scale", "-s", type=float, default=4.0, help="Upscale factor (default: 4.0)")
     parser.add_argument("--tile", "-t", type=int, default=512, help="Tile size to prevent VRAM OOM (default: 512)")
     parser.add_argument("--face-enhance", action="store_true", help="Enable GFPGAN face enhancement")
@@ -153,21 +181,35 @@ def main() -> None:
     job_prefix = f"{bucket}/jobs/{job_id}"
     instance_name = f"realesrgan-gpu-{job_id}"
     startup_local = Path(f"/tmp/realesrgan_startup_{job_id}.sh")
+    safe_input_name = f"input_image{sanitize_suffix(input_local)}"
+
+    service_account = args.service_account or resolve_default_service_account(args.project)
 
     bucket_created = False
+    attempted_zones: list[str] = []
     created_zone = None
     try:
         print(f"[1/4] Creating temporary GCS bucket {bucket} and uploading {input_local.name}...", flush=True)
         run(["gcloud", "storage", "buckets", "create", bucket, "--project", args.project, "--location", "us-central1", "--uniform-bucket-level-access", "--quiet"])
         bucket_created = True
-        run(["gcloud", "storage", "cp", str(input_local), f"{job_prefix}/input/{input_local.name}", "--project", args.project, "--quiet"])
+
+        # Grant objectUser scoped strictly to the ephemeral bucket so the VM SA can read/write even on newer GCP orgs
+        run([
+            "gcloud", "storage", "buckets", "add-iam-policy-binding", bucket,
+            "--project", args.project,
+            "--member", f"serviceAccount:{service_account}",
+            "--role", "roles/storage.objectUser",
+            "--quiet",
+        ])
+
+        run(["gcloud", "storage", "cp", str(input_local), f"{job_prefix}/input/{safe_input_name}", "--project", args.project, "--quiet"])
 
         startup_local.write_text(
             build_startup_script(
                 job_prefix=job_prefix,
-                input_name=input_local.name,
+                safe_input_name=safe_input_name,
                 model_name=args.model,
-                model_url=MODEL_URLS[args.model],
+                weights=MODEL_WEIGHTS[args.model],
                 scale=args.scale,
                 tile=args.tile,
                 face_enhance=args.face_enhance,
@@ -178,6 +220,7 @@ def main() -> None:
         print(f"[2/4] Creating GCE Spot instance ({instance_name}, {args.machine_type})...", flush=True)
         last_err = ""
         for zone in args.zones:
+            attempted_zones.append(zone)
             res = run(
                 [
                     "gcloud", "compute", "instances", "create", instance_name,
@@ -191,6 +234,7 @@ def main() -> None:
                     "--image-project", IMAGE_PROJECT,
                     "--boot-disk-size", "100GB",
                     "--boot-disk-type", "pd-balanced",
+                    "--service-account", service_account,
                     "--scopes", "https://www.googleapis.com/auth/devstorage.read_write",
                     "--metadata-from-file", f"startup-script={startup_local}",
                     "--quiet",
@@ -238,16 +282,16 @@ def main() -> None:
 
         print("[4/4] Downloading upscaled image...", flush=True)
         output_local.parent.mkdir(parents=True, exist_ok=True)
-        stem = input_local.stem
-        run(["gcloud", "storage", "cp", f"{job_prefix}/output/{stem}_out.png", str(output_local), "--project", args.project, "--quiet"])
+        run(["gcloud", "storage", "cp", f"{job_prefix}/output/input_image_out.png", str(output_local), "--project", args.project, "--quiet"])
         print(f"SUCCESS: {output_local} ({output_local.stat().st_size} bytes) in {time.time() - t0:.1f}s", flush=True)
 
     finally:
         if startup_local.exists():
             startup_local.unlink(missing_ok=True)
-        if created_zone:
-            print(f"Deleting GCE instance {instance_name} in {created_zone}...", flush=True)
-            run(["gcloud", "compute", "instances", "delete", instance_name, "--project", args.project, "--zone", created_zone, "--quiet"], check=False)
+        zones_to_clean = [created_zone] if created_zone else list(dict.fromkeys(attempted_zones))
+        for zone in zones_to_clean:
+            print(f"Ensuring GCE instance {instance_name} in {zone} is deleted...", flush=True)
+            run(["gcloud", "compute", "instances", "delete", instance_name, "--project", args.project, "--zone", zone, "--quiet"], check=False)
         if bucket_created:
             print(f"Deleting temporary GCS bucket {bucket}...", flush=True)
             run(["gcloud", "storage", "rm", "-r", f"{bucket}/**", "--project", args.project, "--quiet"], check=False)
