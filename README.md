@@ -32,6 +32,7 @@
 | **Qwen-Image 2.1** | 🎨 画像生成 (1K/2K) | • 7B DiT / 統合 Text-to-Image & 画像編集<br>• 2K (2048x2048) ネイティブ生成 & 超解像対応<br>• ホラー・戦闘の無検閲生成 & 連続バッチ生成対応 | 約 1分50秒 (1Kバッチ) / 約 8分17秒 (2K NF4) | [Qwen-Image ガイド](file:///D:/Work/YuE2/models/qwen_image_2_1/README.md) |
 | **Qwen3-TTS** | 🎙️ 音声合成 (TTS) | • 1.7B 12Hz コーデックによる高品質多言語音声合成<br>• 文末三点リーダー＆無音パディングによる余韻確保<br>• プリセット話者（`ono_anna`, `serena`等）による自然な日本語 | 約 20〜25秒 / 10秒音声 (RTF: ~2.2) | [Qwen3-TTS ガイド](file:///D:/Work/YuE2/models/qwen3_tts/README.md) |
 | **Real-ESRGAN** | 🔍 画像超解像 (x4) | • 実写・アニメ対応の汎用超解像アップスケール<br>• SSH不要 (GCS + startup-script) で完全自動化<br>• 終了時にVM・一時GCSバケットを自動削除 | 約 1分 55秒 (VM起動〜削除込) | [Real-ESRGAN ガイド](models/realesrgan/README.md) |
+| **HAT** | ✨ 高精細超解像 (x4) | • Hybrid Attention Transformer によるシャープなディテール復元<br>• `bfloat16` + タイル推論による安定・高速処理<br>• 終了時にVM・一時GCSバケットを自動削除 | 約 2分 49秒 (推論 27秒) | [HAT ガイド](models/hat/README.md) |
 
 ---
 
@@ -76,8 +77,12 @@ cloud-genai-studio/
 │   │   ├── benchmark_speakers.py  # 複数話者一括ベンチマークスクリプト
 │   │   └── gcp/                   # GCP 自動化スクリプト (run_cloud.ps1, setup.sh)
 │   │
-│   └── realesrgan/                # 🔍 Real-ESRGAN (GPU画像超解像アップスケール)
-│       ├── README.md              # L4 Spot実機検証・basicsr回避ノウハウ
+│   ├── realesrgan/                # 🔍 Real-ESRGAN (GPU画像超解像アップスケール)
+│   │   ├── README.md              # L4 Spot実機検証・basicsr回避ノウハウ
+│   │   └── gcp/                   # GCP 自動化スクリプト (run_cloud.py)
+│   │
+│   └── hat/                       # ✨ HAT (Transformer ベース高精細超解像)
+│       ├── README.md              # L4 Spot実機検証・bfloat16回避ノウハウ
 │       └── gcp/                   # GCP 自動化スクリプト (run_cloud.py)
 │
 ├── tools/                         # 【共通制作・ポストプロダクションツール】
@@ -238,6 +243,7 @@ python tools/create_audiogram.py `
 - [MiniMax H3 超高品質動画 詳細ノウハウ](file:///D:/Work/YuE2/models/minimax_h3/README.md)
 - [Qwen-Image 2.1 画像生成＆2K実機検証ガイド](file:///D:/Work/YuE2/models/qwen_image_2_1/README.md)
 - [Real-ESRGAN GPU画像超解像ガイド](models/realesrgan/README.md)
+- [HAT Transformer高精細超解像ガイド](models/hat/README.md)
 
 ---
 
@@ -250,3 +256,4 @@ python tools/create_audiogram.py `
 - **MiniMax H3**: [MiniMax](https://huggingface.co/MiniMax-AI)
 - **JIZURA**: [852wa/JIZURA](https://github.com/852wa/JIZURA)
 - **Real-ESRGAN**: [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
+- **HAT**: [XPixelGroup/HAT](https://github.com/XPixelGroup/HAT)
