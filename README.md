@@ -31,6 +31,7 @@
 | **MiniMax H3** | 🎥 超高品質動画 | • Ref2VA (Reference to Video+Audio) 準拠<br>• 歯並び・表情破綻ゼロの最高峰リアリズム<br>• DiT INT8 + Qwen3VL NVFP4 量子化 | 約 6分 30秒 / 5秒動画 (640x640) | [MiniMax H3 ガイド](file:///D:/Work/YuE2/models/minimax_h3/README.md) |
 | **Qwen-Image 2.1** | 🎨 画像生成 (1K/2K) | • 7B DiT / 統合 Text-to-Image & 画像編集<br>• 2K (2048x2048) ネイティブ生成 & 超解像対応<br>• ホラー・戦闘の無検閲生成 & 連続バッチ生成対応 | 約 1分50秒 (1Kバッチ) / 約 8分17秒 (2K NF4) | [Qwen-Image ガイド](file:///D:/Work/YuE2/models/qwen_image_2_1/README.md) |
 | **Qwen3-TTS** | 🎙️ 音声合成 (TTS) | • 1.7B 12Hz コーデックによる高品質多言語音声合成<br>• 文末三点リーダー＆無音パディングによる余韻確保<br>• プリセット話者（`ono_anna`, `serena`等）による自然な日本語 | 約 20〜25秒 / 10秒音声 (RTF: ~2.2) | [Qwen3-TTS ガイド](file:///D:/Work/YuE2/models/qwen3_tts/README.md) |
+| **Real-ESRGAN** | 🔍 画像超解像 (x4) | • 実写・アニメ対応の汎用超解像アップスケール<br>• SSH不要 (GCS + startup-script) で完全自動化<br>• 終了時にVM・一時GCSバケットを自動削除 | 約 1分 55秒 (VM起動〜削除込) | [Real-ESRGAN ガイド](models/realesrgan/README.md) |
 
 ---
 
@@ -69,11 +70,15 @@ cloud-genai-studio/
 │   │   ├── batch_generate.py      # 汎用連続バッチ生成 CLI (自動レジューム)
 │   │   └── gcp/                   # GCP 自動化スクリプト (run_cloud.ps1, setup.sh 等)
 │   │
-│   └── qwen3_tts/                 # 🎙️ Qwen3-TTS (多言語・日本語音声合成)
-│       ├── README.md              # 話者特性・末尾途切れ対策（三点リーダー＆パディング）
-│       ├── generate.py            # 日本語音声合成 CLI（自動余韻パディング対応）
-│       ├── benchmark_speakers.py  # 複数話者一括ベンチマークスクリプト
-│       └── gcp/                   # GCP 自動化スクリプト (run_cloud.ps1, setup.sh)
+│   ├── qwen3_tts/                 # 🎙️ Qwen3-TTS (多言語・日本語音声合成)
+│   │   ├── README.md              # 話者特性・末尾途切れ対策（三点リーダー＆パディング）
+│   │   ├── generate.py            # 日本語音声合成 CLI（自動余韻パディング対応）
+│   │   ├── benchmark_speakers.py  # 複数話者一括ベンチマークスクリプト
+│   │   └── gcp/                   # GCP 自動化スクリプト (run_cloud.ps1, setup.sh)
+│   │
+│   └── realesrgan/                # 🔍 Real-ESRGAN (GPU画像超解像アップスケール)
+│       ├── README.md              # L4 Spot実機検証・basicsr回避ノウハウ
+│       └── gcp/                   # GCP 自動化スクリプト (run_cloud.py)
 │
 ├── tools/                         # 【共通制作・ポストプロダクションツール】
 │   ├── upscale.py                 # Real-ESRGAN / FFmpeg による超解像・4K化
@@ -159,6 +164,19 @@ cloud-genai-studio/
 
 ---
 
+### 5. 🔍 Real-ESRGAN による GPU 画像超解像 (4倍アップスケール)
+SSH不要の完全自動化スクリプトにより、L4 Spot インスタンスを一時起動して画像を4倍にアップスケールし、終了後にインスタンスと一時GCSバケットを自動削除する。
+
+```bash
+python3 models/realesrgan/gcp/run_cloud.py \
+    --input examples/images/sample_portrait.jpg \
+    --output outputs/sample_portrait_x4.png \
+    --model RealESRGAN_x4plus \
+    --scale 4
+```
+
+---
+
 ## 🛠️ 共通ポストプロダクションツール (`tools/`)
 
 生成された音声や動画をさらにブラッシュアップするためのツール群を備えている。
@@ -219,6 +237,7 @@ python tools/create_audiogram.py `
 - [Wan2.2-S2V 音声駆動動画 詳細ノウハウ](file:///D:/Work/YuE2/models/wan2_2_s2v/README.md)
 - [MiniMax H3 超高品質動画 詳細ノウハウ](file:///D:/Work/YuE2/models/minimax_h3/README.md)
 - [Qwen-Image 2.1 画像生成＆2K実機検証ガイド](file:///D:/Work/YuE2/models/qwen_image_2_1/README.md)
+- [Real-ESRGAN GPU画像超解像ガイド](models/realesrgan/README.md)
 
 ---
 
@@ -230,3 +249,4 @@ python tools/create_audiogram.py `
 - **Wan2.2-S2V**: [Wan-Video](https://github.com/Wan-Video/Wan2.1)
 - **MiniMax H3**: [MiniMax](https://huggingface.co/MiniMax-AI)
 - **JIZURA**: [852wa/JIZURA](https://github.com/852wa/JIZURA)
+- **Real-ESRGAN**: [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
