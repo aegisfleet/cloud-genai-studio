@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -150,8 +151,16 @@ state = ckpt.get("params_ema") or ckpt.get("params") or ckpt
 model.load_state_dict(state, strict=True)
 model.eval().to(device)
 
-img_bgr = cv2.imread("/tmp/input/{safe_input_name}", cv2.IMREAD_COLOR)
-assert img_bgr is not None, "Failed to read input image"
+img_raw = cv2.imread("/tmp/input/{safe_input_name}", cv2.IMREAD_UNCHANGED)
+assert img_raw is not None, "Failed to read input image"
+alpha = None
+if img_raw.ndim == 2:
+    img_bgr = cv2.cvtColor(img_raw, cv2.COLOR_GRAY2BGR)
+elif img_raw.shape[2] == 4:
+    alpha = img_raw[:, :, 3]
+    img_bgr = img_raw[:, :, :3]
+else:
+    img_bgr = img_raw[:, :, :3]
 img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
 tensor = torch.from_numpy(np.transpose(img_rgb, (2, 0, 1))).unsqueeze(0).to(device)
 
@@ -208,8 +217,13 @@ output = output[:, :, :h * scale, :w * scale]
 out_np = output.squeeze(0).float().clamp(0, 1).cpu().numpy()
 out_rgb = (np.transpose(out_np, (1, 2, 0)) * 255.0).round().astype(np.uint8)
 out_bgr = cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)
+if alpha is not None:
+    alpha_up = cv2.resize(alpha, (out_bgr.shape[1], out_bgr.shape[0]), interpolation=cv2.INTER_CUBIC)
+    out_img = np.dstack([out_bgr, alpha_up])
+else:
+    out_img = out_bgr
 out_path = Path("/tmp/output/hat_out.png")
-cv2.imwrite(str(out_path), out_bgr)
+cv2.imwrite(str(out_path), out_img)
 
 elapsed = round(time.time() - t0, 2)
 metrics = {{
@@ -257,92 +271,93 @@ def main() -> None:
     bucket = f"gs://hat-work-{args.project}-{job_id}"
     job_prefix = f"{bucket}/jobs/{job_id}"
     instance_name = f"hat-gpu-{job_id}"
-    startup_local = Path(f"/tmp/hat_startup_{job_id}.sh")
     safe_input_name = f"input_image{sanitize_suffix(input_local)}"
     service_account = args.service_account or resolve_default_service_account(args.project)
 
     bucket_created = False
     attempted_zones: list[str] = []
     created_zone = None
-    try:
-        print(f"[1/4] Creating temporary GCS bucket {bucket} and uploading {input_local.name}...", flush=True)
-        run(["gcloud", "storage", "buckets", "create", bucket, "--project", args.project, "--location", "us-central1", "--uniform-bucket-level-access", "--quiet"])
-        bucket_created = True
-        run(["gcloud", "storage", "buckets", "add-iam-policy-binding", bucket, "--project", args.project, "--member", f"serviceAccount:{service_account}", "--role", "roles/storage.objectUser", "--quiet"])
-        run(["gcloud", "storage", "cp", str(input_local), f"{job_prefix}/input/{safe_input_name}", "--project", args.project, "--quiet"])
+    with tempfile.TemporaryDirectory(prefix="hat_gcp_") as tmp_dir:
+        startup_local = Path(tmp_dir) / f"hat_startup_{job_id}.sh"
+        try:
+            print(f"[1/4] Creating temporary GCS bucket {bucket} and uploading {input_local.name}...", flush=True)
+            run(["gcloud", "storage", "buckets", "create", bucket, "--project", args.project, "--location", "us-central1", "--uniform-bucket-level-access", "--soft-delete-duration=0", "--quiet"])
+            bucket_created = True
+            run(["gcloud", "storage", "buckets", "add-iam-policy-binding", bucket, "--project", args.project, "--member", f"serviceAccount:{service_account}", "--role", "roles/storage.objectUser", "--quiet"])
+            run(["gcloud", "storage", "cp", str(input_local), f"{job_prefix}/input/{safe_input_name}", "--project", args.project, "--quiet"])
 
-        startup_local.write_text(build_startup_script(job_prefix, safe_input_name, args.tile, args.tile_pad), encoding="utf-8")
+            startup_local.write_text(build_startup_script(job_prefix, safe_input_name, args.tile, args.tile_pad), encoding="utf-8")
 
-        print(f"[2/4] Creating GCE Spot instance ({instance_name}, {args.machine_type})...", flush=True)
-        last_err = ""
-        for zone in args.zones:
-            attempted_zones.append(zone)
-            res = run(
-                [
-                    "gcloud", "compute", "instances", "create", instance_name,
-                    "--project", args.project, "--zone", zone, "--machine-type", args.machine_type,
-                    "--provisioning-model", "SPOT", "--instance-termination-action", "DELETE",
-                    "--maintenance-policy", "TERMINATE", "--image-family", IMAGE_FAMILY,
-                    "--image-project", IMAGE_PROJECT, "--boot-disk-size", "100GB", "--boot-disk-type", "pd-balanced",
-                    "--service-account", service_account, "--scopes", "https://www.googleapis.com/auth/devstorage.read_write",
-                    "--metadata-from-file", f"startup-script={startup_local}", "--quiet",
-                ],
-                check=False,
-            )
-            if res.returncode == 0:
-                created_zone = zone
-                print(f"Instance created in {zone}.", flush=True)
-                break
-            last_err = res.stderr
-            print(f"Zone {zone} failed: {last_err.strip()[:160]}", flush=True)
-
-        if not created_zone:
-            raise RuntimeError(f"Failed to create instance in all candidate zones:\n{last_err}")
-
-        print("[3/4] Waiting for HAT execution on GPU VM...", flush=True)
-        deadline = time.time() + args.timeout
-        status_data = None
-        while time.time() < deadline:
-            chk = run(["gcloud", "storage", "cat", f"{job_prefix}/status.json", "--project", args.project], check=False)
-            if chk.returncode == 0 and chk.stdout.strip():
-                status_data = json.loads(chk.stdout.strip())
-                break
-            inst_chk = run(["gcloud", "compute", "instances", "describe", instance_name, "--project", args.project, "--zone", created_zone, "--format", "value(status)"], check=False)
-            inst_status = inst_chk.stdout.strip() if inst_chk.returncode == 0 else "GONE"
-            if inst_status in ("GONE", "TERMINATED"):
-                chk2 = run(["gcloud", "storage", "cat", f"{job_prefix}/status.json", "--project", args.project], check=False)
-                if chk2.returncode == 0 and chk2.stdout.strip():
-                    status_data = json.loads(chk2.stdout.strip())
+            print(f"[2/4] Creating GCE Spot instance ({instance_name}, {args.machine_type})...", flush=True)
+            last_err = ""
+            for zone in args.zones:
+                attempted_zones.append(zone)
+                res = run(
+                    [
+                        "gcloud", "compute", "instances", "create", instance_name,
+                        "--project", args.project, "--zone", zone, "--machine-type", args.machine_type,
+                        "--provisioning-model", "SPOT", "--instance-termination-action", "DELETE",
+                        "--maintenance-policy", "TERMINATE", "--image-family", IMAGE_FAMILY,
+                        "--image-project", IMAGE_PROJECT, "--boot-disk-size", "100GB", "--boot-disk-type", "pd-balanced",
+                        "--service-account", service_account, "--scopes", "https://www.googleapis.com/auth/devstorage.read_write",
+                        "--metadata-from-file", f"startup-script={startup_local}", "--quiet",
+                    ],
+                    check=False,
+                )
+                if res.returncode == 0:
+                    created_zone = zone
+                    print(f"Instance created in {zone}.", flush=True)
                     break
-                raise RuntimeError(f"Instance {instance_name} stopped unexpectedly (status={inst_status}).")
-            time.sleep(10)
+                last_err = res.stderr
+                print(f"Zone {zone} failed: {last_err.strip()[:160]}", flush=True)
 
-        if not status_data:
-            raise TimeoutError("Timed out waiting for status.json from GCE instance.")
-        if status_data.get("status") != "success":
-            log_res = run(["gcloud", "storage", "cat", f"{job_prefix}/job.log", "--project", args.project], check=False)
-            print("=== Remote job.log ===", flush=True)
-            print(log_res.stdout[-3000:], flush=True)
-            raise RuntimeError(f"Remote job failed: {status_data}")
+            if not created_zone:
+                raise RuntimeError(f"Failed to create instance in all candidate zones:\n{last_err}")
 
-        print("[4/4] Downloading HAT upscaled image and metrics...", flush=True)
-        output_local.parent.mkdir(parents=True, exist_ok=True)
-        run(["gcloud", "storage", "cp", f"{job_prefix}/output/hat_out.png", str(output_local), "--project", args.project, "--quiet"])
-        metrics_local = output_local.with_suffix(".metrics.json")
-        run(["gcloud", "storage", "cp", f"{job_prefix}/output/metrics.json", str(metrics_local), "--project", args.project, "--quiet"])
-        print("METRICS:", metrics_local.read_text(encoding="utf-8").strip(), flush=True)
-        print(f"SUCCESS: {output_local} ({output_local.stat().st_size} bytes) in {time.time() - t0:.1f}s", flush=True)
-    finally:
-        if startup_local.exists():
-            startup_local.unlink(missing_ok=True)
-        zones_to_clean = [created_zone] if created_zone else list(dict.fromkeys(attempted_zones))
-        for zone in zones_to_clean:
-            print(f"Ensuring GCE instance {instance_name} in {zone} is deleted...", flush=True)
-            run(["gcloud", "compute", "instances", "delete", instance_name, "--project", args.project, "--zone", zone, "--quiet"], check=False)
-        if bucket_created:
-            print(f"Deleting temporary GCS bucket {bucket}...", flush=True)
-            run(["gcloud", "storage", "rm", "-r", f"{bucket}/**", "--project", args.project, "--quiet"], check=False)
-            run(["gcloud", "storage", "buckets", "delete", bucket, "--project", args.project, "--quiet"], check=False)
+            print("[3/4] Waiting for HAT execution on GPU VM...", flush=True)
+            deadline = time.time() + args.timeout
+            status_data = None
+            while time.time() < deadline:
+                chk = run(["gcloud", "storage", "cat", f"{job_prefix}/status.json", "--project", args.project], check=False)
+                if chk.returncode == 0 and chk.stdout.strip():
+                    status_data = json.loads(chk.stdout.strip())
+                    break
+                inst_chk = run(["gcloud", "compute", "instances", "describe", instance_name, "--project", args.project, "--zone", created_zone, "--format", "value(status)"], check=False)
+                inst_status = inst_chk.stdout.strip() if inst_chk.returncode == 0 else "GONE"
+                if inst_status in ("GONE", "TERMINATED"):
+                    chk2 = run(["gcloud", "storage", "cat", f"{job_prefix}/status.json", "--project", args.project], check=False)
+                    if chk2.returncode == 0 and chk2.stdout.strip():
+                        status_data = json.loads(chk2.stdout.strip())
+                        break
+                    raise RuntimeError(f"Instance {instance_name} stopped unexpectedly (status={inst_status}).")
+                time.sleep(10)
+
+            if not status_data:
+                raise TimeoutError("Timed out waiting for status.json from GCE instance.")
+            if status_data.get("status") != "success":
+                log_res = run(["gcloud", "storage", "cat", f"{job_prefix}/job.log", "--project", args.project], check=False)
+                print("=== Remote job.log ===", flush=True)
+                print(log_res.stdout[-3000:], flush=True)
+                raise RuntimeError(f"Remote job failed: {status_data}")
+
+            print("[4/4] Downloading HAT upscaled image and metrics...", flush=True)
+            output_local.parent.mkdir(parents=True, exist_ok=True)
+            run(["gcloud", "storage", "cp", f"{job_prefix}/output/hat_out.png", str(output_local), "--project", args.project, "--quiet"])
+            metrics_local = output_local.with_suffix(".metrics.json")
+            run(["gcloud", "storage", "cp", f"{job_prefix}/output/metrics.json", str(metrics_local), "--project", args.project, "--quiet"])
+            print("METRICS:", metrics_local.read_text(encoding="utf-8").strip(), flush=True)
+            print(f"SUCCESS: {output_local} ({output_local.stat().st_size} bytes) in {time.time() - t0:.1f}s", flush=True)
+        finally:
+            if startup_local.exists():
+                startup_local.unlink(missing_ok=True)
+            zones_to_clean = [created_zone] if created_zone else list(dict.fromkeys(attempted_zones))
+            for zone in zones_to_clean:
+                print(f"Ensuring GCE instance {instance_name} in {zone} is deleted...", flush=True)
+                run(["gcloud", "compute", "instances", "delete", instance_name, "--project", args.project, "--zone", zone, "--quiet"], check=False)
+            if bucket_created:
+                print(f"Deleting temporary GCS bucket {bucket}...", flush=True)
+                run(["gcloud", "storage", "rm", "-r", f"{bucket}/**", "--project", args.project, "--quiet"], check=False)
+                run(["gcloud", "storage", "buckets", "delete", bucket, "--project", args.project, "--quiet"], check=False)
 
 
 if __name__ == "__main__":
