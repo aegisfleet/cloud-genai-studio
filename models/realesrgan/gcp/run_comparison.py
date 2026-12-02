@@ -209,14 +209,34 @@ for p in presets:
     results.append(entry)
 
 (out_root / "metrics.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+if not any(r["ok"] for r in results):
+    raise SystemExit(2)
 RUNNER_EOF
+rc_py=$?
 
 upload_file /tmp/output/metrics.json "${{JOB_PREFIX}}/output/metrics.json" || {{ ERR_MSG="upload metrics failed"; exit 1; }}
+if [ "$rc_py" -eq 2 ]; then
+  ERR_MSG="All comparison presets failed (see metrics.json)"
+  exit 1
+elif [ "$rc_py" -ne 0 ]; then
+  ERR_MSG="Comparison runner exited with code $rc_py"
+  exit 1
+fi
+
+FAILED_UPLOADS=""
 for f in /tmp/output/*.png; do
   if [ -f "$f" ]; then
-    upload_file "$f" "${{JOB_PREFIX}}/output/" || true
+    fname="$(basename "$f")"
+    if ! upload_file "$f" "${{JOB_PREFIX}}/output/${{fname}}"; then
+      FAILED_UPLOADS="${{FAILED_UPLOADS}} ${{fname}}"
+    fi
   fi
 done
+
+if [ -n "$FAILED_UPLOADS" ]; then
+  ERR_MSG="Failed to upload output files:${{FAILED_UPLOADS}}"
+  exit 1
+fi
 
 STATUS="success"
 echo "=== Comparison completed at $(date -u) ==="
@@ -329,6 +349,9 @@ def main() -> None:
         if not status_data:
             raise TimeoutError("Timed out waiting for status.json from GCE instance.")
 
+        out_dir.mkdir(parents=True, exist_ok=True)
+        run(["gcloud", "storage", "cp", f"{job_prefix}/output/metrics.json", str(out_dir / "metrics.json"), "--project", args.project, "--quiet"], check=False)
+
         if status_data.get("status") != "success":
             log_res = run(["gcloud", "storage", "cat", f"{job_prefix}/job.log", "--project", args.project], check=False)
             print("=== Remote job.log ===", flush=True)
@@ -337,7 +360,22 @@ def main() -> None:
 
         print("[4/4] Downloading comparison PNGs and metrics.json...", flush=True)
         run(["gcloud", "storage", "cp", "-r", f"{job_prefix}/output/*", str(out_dir) + "/", "--project", args.project, "--quiet"])
-        print(f"SUCCESS: saved comparison results to {out_dir} in {time.time() - t0:.1f}s", flush=True)
+
+        metrics_path = out_dir / "metrics.json"
+        if not metrics_path.exists():
+            raise RuntimeError("Missing metrics.json after download.")
+        metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+        ok_items = [m for m in metrics if m.get("ok")]
+        failed_items = [m for m in metrics if not m.get("ok")]
+        if not ok_items:
+            raise RuntimeError("No comparison images succeeded (all presets failed).")
+        missing_files = [m["filename"] for m in ok_items if not (out_dir / m["filename"]).exists()]
+        if missing_files:
+            raise RuntimeError(f"Missing downloaded output PNGs: {missing_files}")
+        if failed_items:
+            print(f"PARTIAL SUCCESS ({len(ok_items)}/{len(metrics)} succeeded; failed={[m['id'] for m in failed_items]}): saved to {out_dir} in {time.time() - t0:.1f}s", flush=True)
+        else:
+            print(f"SUCCESS ({len(ok_items)}/{len(metrics)}): saved comparison results to {out_dir} in {time.time() - t0:.1f}s", flush=True)
 
     finally:
         if startup_local.exists():
