@@ -7,11 +7,11 @@
     "build": "remotion render src/index.ts AudiogramSquare out.mp4"
   },
   "dependencies": {
-    "@remotion/cli": "^4.0.274",
+    "@remotion/cli": "^4.0.551",
     "@remotion/media-utils": "^4.0.274",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "remotion": "^4.0.274"
+    "remotion": "^4.0.551"
   },
   "devDependencies": {
     "@types/react": "^18.3.1",
