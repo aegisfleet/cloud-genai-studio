@@ -4,7 +4,7 @@
 
 # Core Deep Learning & Acceleration
 torch>=2.4.0
-torchaudio>=2.4.0
+torchaudio>=2.11.1
 torchvision>=0.29.2
 transformers>=4.48.0
 diffusers>=0.32.2
