@@ -9,7 +9,7 @@ torchvision>=0.19.0
 transformers>=4.48.0
 diffusers>=0.32.2
 accelerate>=1.0.0
-safetensors>=0.4.5
+safetensors>=0.8.0
 numpy>=1.26.0
 
 # Quantization & GPU Memory Optimization (NVIDIA L4 24GB VRAM)
