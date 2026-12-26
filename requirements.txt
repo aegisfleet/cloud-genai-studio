@@ -16,7 +16,7 @@ numpy>=1.26.0
 bitsandbytes>=0.43.3
 
 # Media & Audio / Video Processing
-soundfile>=0.12.0
+soundfile>=0.14.0
 imageio>=2.39.0
 imageio-ffmpeg>=0.5.1
 av>=12.0.0
