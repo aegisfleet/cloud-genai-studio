@@ -24,7 +24,7 @@ Pillow>=10.3.0
 
 # Tokenization & Utilities
 tiktoken>=0.8.0
-sentencepiece>=0.2.0
+sentencepiece>=0.2.3
 protobuf>=5.28.0
 python-dotenv>=1.0.1
 huggingface-hub>=0.28.0
