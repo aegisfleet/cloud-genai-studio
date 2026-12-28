@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-deps-and-smoke:
+    name: Python Dependencies & Import Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Python syntax check
+        run: find models tools -name '*.py' -print0 | xargs -0 python -m py_compile
+
+      - name: Install CPU PyTorch and requirements
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio torchvision
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+          pip check
+
+      - name: Import & API compatibility smoke test
+        run: |
+          python - << 'EOF'
+          import torch
+          import torchaudio
+          import torchvision
+          import transformers
+          import diffusers
+          import accelerate
+          import safetensors
+          import numpy
+          import soundfile
+          import imageio
+          import imageio_ffmpeg
+          import av
+          import PIL.Image
+          import tiktoken
+          import sentencepiece
+          import google.protobuf
+          import dotenv
+          import huggingface_hub
+          import tqdm
+          import whisper
+          from diffusers import DiffusionPipeline, BitsAndBytesConfig
+          from diffusers.quantizers import PipelineQuantizationConfig
+
+          print("torch:", torch.__version__)
+          print("transformers:", transformers.__version__)
+          print("diffusers:", diffusers.__version__)
+          print("accelerate:", accelerate.__version__)
+          print("protobuf:", google.protobuf.__version__)
+          print("All core imports and API symbols verified.")
+          EOF
+
+  audiogram-check:
+    name: Audiogram TypeScript & Remotion Bundle
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/audiogram
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tools/audiogram/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npx tsc --noEmit
+
+      - name: Remotion bundle check
+        run: npx remotion bundle src/index.ts --out-dir=/tmp/audiogram-bundle
