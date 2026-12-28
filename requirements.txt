@@ -13,7 +13,7 @@ safetensors>=0.8.0
 numpy>=1.26.0
 
 # Quantization & GPU Memory Optimization (NVIDIA L4 24GB VRAM)
-bitsandbytes>=0.43.3
+bitsandbytes>=0.51.0
 
 # Media & Audio / Video Processing
 soundfile>=0.14.0
